@@ -54,14 +54,14 @@ defaults:
 import enum
 import os
 import re
-import subprocess
 import sys
 
 import docopt
+import pyttsx3
 import readchar
 from jouvence.parser import JouvenceParser
 from loguru import logger
-from macos_speech import Synthesizer, Voice
+from pyttsx3.voice import Voice
 from ruamel.yaml import YAML
 
 from read_a_script.utils import ElementType, mixrange
@@ -71,6 +71,15 @@ DEFAULT_CHARACTER = "_DEFAULT"
 DEFAULT_CONFIG = __doc__.split("---\n")[1]
 
 DEFAULT_VOICE = "Daniel"
+
+
+def available_voices(engine):
+    """macOS can report the same voice ID more than once."""
+    seen = set()
+    for voice in engine.getProperty("voices"):
+        if voice.id not in seen:
+            seen.add(voice.id)
+            yield voice
 
 
 class LearningMethod(enum.Enum):
@@ -87,13 +96,25 @@ class Actor:
     An Actor displays lines that it is given, while reading them out in its selected voice.
     """
 
-    def __init__(self, config, role, voice: Voice):
+    def __init__(self, config, role, voice: Voice, engine: pyttsx3.Engine):
         self.role = role
         self.voice = voice
-        self.synth = Synthesizer(voice=voice.name)
+        self.engine = engine
         self.config = config
-        if "rate" in self.config["options"]:
-            self.synth.rate = int(self.config["options"]["rate"])
+
+    def _say(self, line, *, silent=False):
+        if not line:
+            return
+        # All actors share one engine. Select the voice for every utterance.
+        self.engine.setProperty("voice", self.voice.id)
+        if silent:
+            volume = self.engine.getProperty("volume")
+            self.engine.setProperty("volume", 0)
+        self.engine.say(line)
+        if silent:
+            # Queue restoration after the line, before the engine stops processing.
+            self.engine.setProperty("volume", volume)
+        self.engine.runAndWait()
 
     def read_line(self, line):
         "Display a line and speak it aloud."
@@ -106,9 +127,7 @@ class Actor:
             "speak-action", True
         ):
             return
-        if line:
-            # macos_speech barfs if lines end in a hyphen
-            self.synth.say(re.sub("-\n", "- ", line))
+        self._say(line)
 
     def display_line(self, line, include_character=True):
         "Display a line of action without speaking it."
@@ -146,22 +165,9 @@ class LearningActor(Actor):
         if self.learning_method == LearningMethod.WAIT_FOR_INPUT:
             self.print_help_interactive()
 
-    def _mute_unmute_output(self, muted: bool):
-        subprocess.run(
-            ["osascript", "-e", f"set volume output muted {muted}"], check=False
-        )
-
     def silent_speak_line(self, line):
-        """
-        Same as speak_line but mutes the volume - so it effectively pauses for the right length of time.
-        :param line:
-        :return:
-        """
-        if not line:
-            return
-        self._mute_unmute_output(True)
-        self.synth.say(line)
-        self._mute_unmute_output(False)
+        """Time a pause using the speech engine without muting the system."""
+        self._say(line, silent=True)
 
     def speak_line(self, line):
         if self.learning_method == LearningMethod.SPEAK_AND_DISPLAY:
@@ -196,10 +202,10 @@ class LearningActor(Actor):
                 raise EOFError
             elif say_it == "h":
                 if " " in line:
-                    hint, line = re.split(r"\s+", line, 1)
+                    hint, line = re.split(r"\s+", line, maxsplit=1)
                 else:
                     hint, line = line, None
-                self.synth.say(hint)
+                self._say(hint)
                 sys.stdout.write(hint + " ")
                 sys.stdout.flush()
                 if line is None:
@@ -210,7 +216,7 @@ class LearningActor(Actor):
                 return
             elif say_it in ("\x013", "y"):
                 print(line)
-                self.synth.say(line)
+                self._say(line)
                 return
             else:
                 self.print_help_interactive()
@@ -253,7 +259,27 @@ class ScriptReciter:
         self.current_role = None
         self.current_actor = None
 
-        self.voices = dict((v.name.capitalize(), v) for v in Synthesizer().voices)
+        self.engine = pyttsx3.init()
+        if "rate" in config["options"]:
+            self.engine.setProperty("rate", int(config["options"]["rate"]))
+
+        self.voices = {}
+        for voice in available_voices(self.engine):
+            self.voices[voice.id.casefold()] = voice
+            if voice.name:
+                self.voices.setdefault(voice.name.casefold(), voice)
+                # Keep short names in existing configs when macOS adds a locale.
+                self.voices.setdefault(voice.name.partition(" (")[0].casefold(), voice)
+        if not self.voices:
+            raise RuntimeError("No speech voices are available.")
+        default = config["voices"].get(DEFAULT_CHARACTER, DEFAULT_VOICE)
+        self.default_voice = self.voices.get(default.casefold())
+        if self.default_voice is None:
+            system_voice = self.engine.getProperty("voice")
+            self.default_voice = self.voices.get(
+                (system_voice or "").casefold(), next(iter(self.voices.values()))
+            )
+            logger.warning(f"Unknown voice {default}, using {self.default_voice.name}")
         self.actors = {}
 
     def learn(self, scenes=None):
@@ -291,13 +317,13 @@ class ScriptReciter:
         for role in sorted(roles):
             print(role)
 
-    def list_voices(self):
-        """
-        List all the voices installed on this machine
-        """
-        print("Known voices: ")
-        for voice in self.voices.values():
-            print(f"\t{voice.name} (f{voice.lang})")
+    @staticmethod
+    def list_voices():
+        """Include IDs so voices with the same display name can be selected."""
+        print("Known voices:")
+        for voice in available_voices(pyttsx3.init()):
+            languages = ", ".join(filter(None, voice.languages))
+            print(f"\t{voice.name} ({languages}) {voice.id}")
 
     def learn_scene(self, scene):
         """
@@ -332,27 +358,14 @@ class ScriptReciter:
             character_name = character_name.strip()
         if character_name in self.actors:
             return self.actors[character_name]
-        if character_name in self.config["voices"]:
-            voice_name = self.config["voices"][character_name].capitalize()
-            if voice_name in self.voices:
-                voice = self.voices[voice_name]
-            else:
-                logger.warning(
-                    f"{voice_name} is not in the list of known voices - using {DEFAULT_VOICE}"
-                )
-                voice = self.voices[DEFAULT_VOICE]
-        else:
-            if character_name != ACTION_CHARACTER:
-                logger.warning(
-                    f"Could not find {character_name} in configuration.voices - using {DEFAULT_VOICE}"
-                )
-            voice = self.voices[DEFAULT_VOICE]
-        if character_name is None:
-            actor = Actor(self.config, None, voice)
-        elif character_name in self.roles:
-            actor = LearningActor(self.config, character_name, voice)
-        else:
-            actor = Actor(self.config, character_name, voice)
+        name = self.config["voices"].get(character_name)
+        voice = self.voices.get(name.casefold()) if name else None
+        if voice is None:
+            voice = self.default_voice
+            if name or character_name != ACTION_CHARACTER:
+                logger.warning(f"No matching voice for {character_name}, using {voice.name}")
+        actor_type = LearningActor if character_name in self.roles else Actor
+        actor = actor_type(self.config, character_name, voice, self.engine)
         self.actors[character_name] = actor
         return actor
 
@@ -364,16 +377,16 @@ def main():
     """
     opts = docopt.docopt(__doc__, sys.argv[1:])
 
+    if opts["--list-voices"]:
+        ScriptReciter.list_voices()
+        return
+
     if "--config" in opts and os.path.exists(opts["--config"]):
         # pylint: disable=W1514
         config = YAML().load(open(opts["--config"]).read())
     else:
         config = YAML().load(DEFAULT_CONFIG)
 
-    if DEFAULT_CHARACTER in config["voices"]:
-        # pylint: disable=W0603
-        global DEFAULT_VOICE
-        DEFAULT_VOICE = config["voices"][DEFAULT_CHARACTER]
     role = script_file = None
     if "defaults" in config:
         if "role" in config["defaults"]:
@@ -390,8 +403,6 @@ def main():
 
     if opts["--list-scenes"]:
         learner.list_scenes()
-    elif opts["--list-voices"]:
-        learner.list_voices()
     elif opts["--list-roles"]:
         learner.list_roles()
     elif opts["--scenes"] == "all":

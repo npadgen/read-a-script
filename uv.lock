@@ -909,15 +909,6 @@ wheels = [
 ]
 
 [[package]]
-name = "macos-speech"
-version = "1.1.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f2/7a/80e11e649bf1b5b0365978952229f46f9ce5b9e7c080c8fda1cb12291a12/macos_speech-1.1.0.tar.gz", hash = "sha256:65344b3acc2e310725fb4de5c3e2526edb7cc270929c780566d9123ab2407120", size = 5148, upload-time = "2020-06-13T21:05:21.362Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/59/40/9969e683bef606c522c11ef19a24d54e12ebf77798b4c2f804bae7871348/macos_speech-1.1.0-py3-none-any.whl", hash = "sha256:2e17742edeae687a9de849f101813d04597333bd4604d0044447ed698fc45b3b", size = 5827, upload-time = "2020-06-13T21:05:16.034Z" },
-]
-
-[[package]]
 name = "markupsafe"
 version = "3.0.4"
 source = { registry = "https://pypi.org/simple" }
@@ -4238,7 +4229,6 @@ dependencies = [
     { name = "docopt" },
     { name = "jouvence" },
     { name = "loguru" },
-    { name = "macos-speech" },
     { name = "pyobjc-framework-quartz" },
     { name = "pyttsx3" },
     { name = "readchar" },
@@ -4264,7 +4254,6 @@ requires-dist = [
     { name = "jouvence", specifier = ">=0.4.2" },
     { name = "jupyter", marker = "extra == 'dev'", specifier = ">=1.0.0" },
     { name = "loguru", specifier = ">=0.7.2" },
-    { name = "macos-speech", specifier = ">=1.1.0" },
     { name = "pyobjc-framework-quartz", specifier = ">=12.1" },
     { name = "pyttsx3", specifier = ">=2.90" },
     { name = "readchar", specifier = ">=2.0.1" },
